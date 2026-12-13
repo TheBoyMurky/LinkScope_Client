@@ -2180,8 +2180,8 @@ class NewOrOpenWidget(QtWidgets.QDialog):
 
         # New Project
         self.createProject = False
-        newProjectNameLabel = QtWidgets.QLabel("New Project")
-        newProjectNameLabel.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        newProjectButton = QtWidgets.QPushButton("New Project")
+        newProjectButton.clicked.connect(self.createNewProject)
 
         pProjectPathLabel = QtWidgets.QLabel("Project Path:")
         pDirLabel = QtWidgets.QLabel("Directory")
@@ -2198,11 +2198,8 @@ class NewOrOpenWidget(QtWidgets.QDialog):
 
         pDirButton = QtWidgets.QPushButton("Select Directory...")
         pDirButton.clicked.connect(self.selectProjectDirectory)
-        newProjectConfirm = QtWidgets.QPushButton("Create")
 
-        newProjectConfirm.clicked.connect(self.createNewProject)
-
-        newOrOpenLayout.addWidget(newProjectNameLabel, 0, 0, 1, 4)
+        newOrOpenLayout.addWidget(newProjectButton, 0, 0, 1, 4)
         newOrOpenLayout.addWidget(pDirLabel, 1, 1)
         newOrOpenLayout.addWidget(pNameLabel, 1, 3)
         newOrOpenLayout.addWidget(pProjectPathLabel, 2, 0)
@@ -2211,18 +2208,19 @@ class NewOrOpenWidget(QtWidgets.QDialog):
         newOrOpenLayout.addWidget(self.pDir, 2, 1)
         newOrOpenLayout.addWidget(self.pName, 2, 3)
         newOrOpenLayout.addWidget(pDirButton, 3, 1)
-        newOrOpenLayout.addWidget(newProjectConfirm, 3, 3)
 
         # Existing
         self.openProject = None
-        openProjectFileLabel = QtWidgets.QLabel("Open Project File")
-        openProjectFileLabel.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        openProjectButton = QtWidgets.QPushButton("Open...")
+        openProjectButton = QtWidgets.QPushButton("Open Existing Project (.linkscope)")
         openProjectButton.clicked.connect(self.openFilename)
-        newOrOpenLayout.addWidget(openProjectFileLabel, 5, 0, 1, 4)
-        newOrOpenLayout.addWidget(openProjectButton, 6, 0, 1, 4)
+        newOrOpenLayout.addWidget(openProjectButton, 4, 0, 1, 4)
 
     def createNewProject(self):
+        if not self.pDir.text():
+            self.selectProjectDirectory()
+            if not self.pDir.text():
+                return
+
         errorMessage = ""
         newProjectDir = Path(self.pDir.text()) / self.pName.text()
         if not access(self.pDir.text(), R_OK | W_OK):
@@ -2231,7 +2229,7 @@ class NewOrOpenWidget(QtWidgets.QDialog):
             errorMessage += "Chosen Project Path already exists!\n"
         if not errorMessage:
             self.createProject = True
-            self.close()
+            self.accept()
         else:
             showError = QtWidgets.QMessageBox(self)
             showError.setText(errorMessage)
@@ -2248,17 +2246,46 @@ class NewOrOpenWidget(QtWidgets.QDialog):
         if access(filename, R_OK | W_OK):
             self.pDir.setText(filename)
 
+    def projectFilePickerStartPath(self) -> str:
+        if self.pDir.text():
+            projectDirectory = Path(self.pDir.text()) / self.pName.text()
+            projectFile = projectDirectory / f"{projectDirectory.name}.linkscope"
+            if projectFile.is_file():
+                return str(projectFile)
+            return str(projectDirectory) if projectDirectory.is_dir() else self.pDir.text()
+
+        lastProject = QtCore.QSettings().value("Program/Last Project File", "", type=str)
+        if lastProject and Path(lastProject).is_file():
+            return lastProject
+
+        documentsDirectory = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.DocumentsLocation,
+        )
+        if documentsDirectory and Path(documentsDirectory).is_dir():
+            return documentsDirectory
+        return str(Path.home())
+
     def openFilename(self):
+        filename, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "Open Project File",
+            self.projectFilePickerStartPath(),
+            "LinkScope Projects (*.linkscope)",
+            options=QtWidgets.QFileDialog.Option.DontUseNativeDialog,
+        )
+        if not filename:
+            return
 
-        filename = QtWidgets.QFileDialog.getOpenFileName(self,
-                                                         "Open Project File",
-                                                         str(Path.home()),
-                                                         "LinkScope Projects(*.linkscope)",
-                                                         options=QtWidgets.QFileDialog.Option.DontUseNativeDialog)
+        projectFile = Path(filename)
+        if projectFile.suffix.lower() != '.linkscope' or not projectFile.is_file():
+            QtWidgets.QMessageBox.warning(self, "Cannot Open Project", "Select a .linkscope project file.")
+            return
+        if not access(projectFile, R_OK | W_OK):
+            QtWidgets.QMessageBox.warning(self, "Cannot Open Project", "The project file must be readable and writable.")
+            return
 
-        if filename[0].endswith('.linkscope') and access(filename[0], R_OK | W_OK):
-            self.openProject = filename[0]
-            self.close()
+        self.openProject = filename
+        self.accept()
 
 
 class GraphicsEditDialog(QtWidgets.QDialog):

@@ -139,6 +139,7 @@ class SettingsObject(dict):
             with open(tempSavePath, "wb") as projectFile:
                 dump(self, projectFile)
             move(tempSavePath, actualSavePath)
+            self.globalSettings.setValue("Program/Last Project File", actualSavePath)
         self.globalSettings.sync()
         globalSettingsSavingError = self.globalSettings.status()
         if globalSettingsSavingError != self.globalSettings.Status.NoError:
