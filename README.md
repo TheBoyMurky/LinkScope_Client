@@ -52,8 +52,9 @@ One could also clone the repository and run the software as-is.
 Some dependencies need to be installed in order for the software to work properly. After downloading the release correspoding to your platform from the Releases tab, please perform the following steps to install the required dependencies:
 1. Linux
     - `sudo apt update && sudo apt install libopengl0 graphviz libmagic1 -y`
-    - `pip install -r requirements.txt --upgrade`
-    - `playwright install`
+    - `python3.12 -m venv .venv`
+    - `.venv/bin/python -m pip install -r requirements.txt --upgrade`
+    - `.venv/bin/python LinkScope.py`
 2. Windows
    - Download and install the graphviz package from https://www.graphviz.org/download/
    - `pip install -r requirements.txt --upgrade`
@@ -64,6 +65,14 @@ Some dependencies need to be installed in order for the software to work properl
    - `playwright install`
    
 The software comes packaged in a 7zip archive. Uncompress the archive, and double-click the executable to start the software. On Windows, the executable should be named 'LinkScope.exe'. On Linux, it should be named 'LinkScope'.
+
+### Building on Linux
+
+Install CPython 3.12 with `venv` support and development headers, a C compiler and `patchelf`. On Ubuntu 24.04, the packages are `python3.12`, `python3.12-venv`, `python3.12-dev`, `build-essential` and `patchelf`. On Ubuntu 22.04, install Python 3.12 separately.
+
+Run `./build.sh` from the checkout. The script installs `requirements.txt` in a temporary environment and creates `LinkScope/` with the client and updater. Move any existing `LinkScope/` output before rebuilding. The client manages its Playwright browsers at runtime.
+
+On Linux, the client reuses the installed module packs and installs their existing requirements into a separate virtual environment for the Python version it runs with.
 
 
 ## Instructions & Resources

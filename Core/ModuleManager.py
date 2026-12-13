@@ -34,8 +34,15 @@ class ModulesManager:
         self.browsersBaseDirectoryPath.mkdir(exist_ok=True)
         self.modulesRequirementsPath = self.modulesBaseDirectoryPath / "requirements.txt"
         self.modulesRequirementsTempPath = self.modulesBaseDirectoryPath / "requirements.txt.tmp"
-        self.modulesPythonPath = self.modulesBaseDirectoryPath / 'bin' / 'python3.13' if self.system == "Linux" \
-            else self.modulesBaseDirectoryPath / 'Scripts' / 'python.exe'
+        if self.system == 'Linux':
+            self.modulesPython = f'python{sys.version_info.major}.{sys.version_info.minor}'
+            self.modulesEnvironmentPath = self.modulesBaseDirectoryPath / f'.venv-{self.modulesPython}'
+            self.modulesPythonPath = self.modulesEnvironmentPath / 'bin' / self.modulesPython
+            self.modulesSitePackages = self.modulesEnvironmentPath / 'lib' / self.modulesPython / 'site-packages'
+        else:
+            self.modulesEnvironmentPath = self.modulesBaseDirectoryPath
+            self.modulesPythonPath = self.modulesEnvironmentPath / 'Scripts' / 'python.exe'
+        self.modulesEnvironmentReady = self.system != 'Linux'
         self.upgradeThread = None
         self.moduleReqsThread = None
         self.uninstallThread = None
@@ -46,8 +53,28 @@ class ModulesManager:
         self.loadedModules = {}
 
         self.venvThread = InitialiseVenvThread(self)
-        self.venvThread.configureVenvOfMainThreadSignal.connect(self.configureVenv)
+        self.venvThread.initializationFailed.connect(self.moduleEnvironmentFailed)
+        if self.system != 'Linux':
+            self.venvThread.configureVenvOfMainThreadSignal.connect(self.configureVenv)
         self.venvThread.start()
+        if self.system == 'Linux':
+            self.waitForLinuxEnvironment()
+
+    def waitForLinuxEnvironment(self) -> None:
+        # Load module definitions before the saved canvases that use them.
+        if self.venvThread.isRunning():
+            progress = QtWidgets.QProgressDialog('Preparing the module environment...', '', 0, 0, self.mainWindow)
+            progress.setCancelButton(None)
+            self.venvThread.finished.connect(progress.accept)
+            if self.venvThread.isRunning():
+                progress.exec()
+            self.venvThread.wait()
+            progress.deleteLater()
+        if self.venvThread.initialized:
+            self.configureVenv()
+
+    def moduleEnvironmentFailed(self, error: str) -> None:
+        self.mainWindow.MESSAGEHANDLER.error(f'Could not prepare the module environment: {error}', popUp=False)
 
     def afterUpgrade(self, upgradeStatus: bool):
         self.mainWindow.MESSAGEHANDLER.info(f"Module environment upgrade status: "
@@ -72,18 +99,18 @@ class ModulesManager:
         return fileContents if fileContents is not None else {}
 
     def configureVenvLinux(self):
-        binDir = self.modulesBaseDirectoryPath / 'bin'
-        packagesPath = str(list((self.modulesBaseDirectoryPath / 'lib').glob('python*'))[0] / 'site-packages')
+        binDir = self.modulesPythonPath.parent
+        packagesPath = str(self.modulesSitePackages)
 
         # prepend bin to PATH
         os.environ["PATH"] = f'{packagesPath}{os.pathsep}{binDir}{os.pathsep}{os.environ.get("PATH", "")}'
-        os.environ["VIRTUAL_ENV"] = str(self.modulesBaseDirectoryPath)
+        os.environ["VIRTUAL_ENV"] = str(self.modulesEnvironmentPath)
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(self.browsersBaseDirectoryPath)
 
         sys.path.append(packagesPath)
         site.addsitedir(packagesPath)
 
-        sys.prefix = str(self.modulesBaseDirectoryPath)
+        sys.prefix = str(self.modulesEnvironmentPath)
 
     def configureVenvWindows(self):
         binDir = self.modulesBaseDirectoryPath / 'Scripts'
@@ -103,17 +130,17 @@ class ModulesManager:
     def configureVenv(self):
         if self.system == "Linux":
             self.configureVenvLinux()
+            self.modulesEnvironmentReady = True
         else:
             self.configureVenvWindows()
-
-        self.loadAllModules()
+            self.loadAllModules()
 
         self.mainWindow.MESSAGEHANDLER.info("Configured Modules environment. Loading Modules...")
         self.mainWindow.MESSAGEHANDLER.debug(f"OS Path: {os.environ['PATH']}")
 
         self.upgradeThread = UpgradeVenvThread(self, useTempFile=False, fullUpgrade=True)
         self.upgradeThread.upgradeVenvThreadSignal.connect(self.afterUpgrade)
-        self.upgradeThread.start()
+        QtCore.QTimer.singleShot(0, self.upgradeThread.start)
 
     def loadModule(self, modulePath: Path) -> bool:
         moduleDetailsPath = modulePath / "module.yml"
@@ -149,6 +176,9 @@ class ModulesManager:
         return True
 
     def loadAllModules(self) -> bool:
+        if not self.modulesEnvironmentReady:
+            return False
+
         moduleLoadFailuresCount = 0
         for sourceDict in self.sources.values():
             sourceUUID = sourceDict['UUID']
@@ -293,6 +323,10 @@ class ModulesManager:
         return True
 
     def showModuleManager(self):
+        if not self.modulesEnvironmentReady:
+            self.mainWindow.MESSAGEHANDLER.warning('The module environment is unavailable. Check the application log.',
+                                                    popUp=True)
+            return
         self.modulePacksListViewer = ModulePacksListViewer(self)
         self.modulePacksListViewer.exec()
         self.modulePacksListViewer = None
@@ -792,29 +826,51 @@ class AddModulePackDialog(QtWidgets.QDialog):
 
 class InitialiseVenvThread(QtCore.QThread):
     configureVenvOfMainThreadSignal = QtCore.Signal()
+    initializationFailed = QtCore.Signal(str)
 
     def __init__(self, modulesManager: ModulesManager) -> None:
         super().__init__()
         self.modulesManager = modulesManager
+        self.initialized = False
 
     def run(self) -> None:
-        if self.modulesManager.system == "Linux":
-            localBinPath = str(Path.home() / '.local' / 'bin')
-            currentPath = os.environ.get("PATH", "")
-            if localBinPath not in currentPath.split(os.pathsep):
-                os.environ["PATH"] = currentPath + os.pathsep + localBinPath
+        try:
+            if self.modulesManager.system == 'Linux':
+                self.prepareLinuxEnvironment()
+            elif not self.modulesManager.modulesPythonPath.parent.exists():
+                subprocess.run(['python.exe', '-m', 'venv', '--symlinks', '--clear', '--upgrade-deps',
+                                self.modulesManager.modulesEnvironmentPath], check=True)
+            self.modulesManager.modulesRequirementsPath.touch(mode=0o700, exist_ok=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            self.initializationFailed.emit(str(error))
+            return
 
-        binPath = self.modulesManager.modulesBaseDirectoryPath / 'bin' \
-            if self.modulesManager.system == "Linux" \
-            else self.modulesManager.modulesBaseDirectoryPath / 'Scripts'
-        if not binPath.exists():
-            pythonExecutable = "python3.13" if self.modulesManager.system == "Linux" else "python.exe"
-            cmdStr = (f'{pythonExecutable} -m venv --symlinks --clear --upgrade-deps '
-                      f'"{self.modulesManager.modulesBaseDirectoryPath}"')
-            subprocess.run(cmdStr, shell=True)
-        self.modulesManager.modulesRequirementsPath.touch(mode=0o700, exist_ok=True)
-
+        self.initialized = True
         self.configureVenvOfMainThreadSignal.emit()
+
+    def prepareLinuxEnvironment(self) -> None:
+        from fcntl import LOCK_EX, flock
+
+        localBinPath = str(Path.home() / '.local' / 'bin')
+        currentPath = os.environ.get('PATH', '')
+        if localBinPath not in currentPath.split(os.pathsep):
+            os.environ['PATH'] = os.pathsep.join(filter(None, (currentPath, localBinPath)))
+
+        manager = self.modulesManager
+        environmentPath = manager.modulesEnvironmentPath
+        environmentPath.mkdir(parents=True, exist_ok=True)
+        readyFile = environmentPath / '.ready'
+        with (environmentPath / '.lock').open('a') as lock:
+            flock(lock, LOCK_EX)
+            if readyFile.is_file() and manager.modulesPythonPath.is_file() and manager.modulesSitePackages.is_dir():
+                return
+
+            readyFile.unlink(missing_ok=True)
+            subprocess.run([manager.modulesPython, '-m', 'venv', environmentPath], check=True)
+            if manager.modulesRequirementsPath.is_file():
+                subprocess.run([manager.modulesPythonPath, '-m', 'pip', 'install',
+                                '-r', manager.modulesRequirementsPath], check=True)
+            readyFile.touch()
 
 
 class UpgradeVenvThread(QtCore.QThread):

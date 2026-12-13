@@ -1,6 +1,30 @@
+# Windows libmagic files
 /magic/COPYING.file
 /magic/COPYING.libgnurx
 /magic/file.exe
 /magic/libgnurx-0.dll
 /magic/libmagic-1.dll
 /magic/magic.mgc
+
+# Python environments and bytecode
+.venv/
+venv/
+buildEnv/
+.venv-python*/
+__pycache__/
+*.pyc
+
+# Build artifacts
+/.linkscope-build.*/
+/LinkScope/
+/build/
+/dist/
+*.build/
+*.dist/
+*.onefile-build/
+Installer.bin
+Installer.exe
+LinkScope.bin
+LinkScope.exe
+UpdaterUtil.bin
+UpdaterUtil.exe

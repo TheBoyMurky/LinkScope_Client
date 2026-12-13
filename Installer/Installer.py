@@ -752,7 +752,7 @@ def installGraphvizLinuxHelper():
     #   an error on the install command.
     command = subprocess.run(['apt', 'install', 'p7zip-full', 'libopengl0', 'graphviz', 'libmagic1',
                               'libfontconfig1-dev', 'libfreetype6-dev', 'libatspi2.0-dev',
-                              'libcairo2-dev', 'python3-dev', 'pkg-config', '-y'])
+                              'libcairo2-dev', 'pkg-config', '-y'])
     if command.returncode != 0:
         raise ValueError('Installing new packages failed, cannot continue installation.')
 
@@ -777,10 +777,14 @@ def installGraphvizWindowsHelper():
     tempPath.unlink(missing_ok=True)
 
 
-def installPythonLinuxHelper():
-    subprocess.run('echo "y" | add-apt-repository ppa:deadsnakes/ppa', shell=True)
-    subprocess.run('apt-get update && apt-get install python3.13 python3.13-venv -y', shell=True)
-    subprocess.run('wget -O - https://bootstrap.pypa.io/get-pip.py | python3.13', shell=True)
+def installPythonLinuxHelper(pythonVersion: str):
+    pythonPackage = f'python{pythonVersion}'
+    venvPackage = f'{pythonPackage}-venv'
+    result = subprocess.run(['apt-cache', 'show', venvPackage], capture_output=True)
+    if result.returncode != 0:
+        subprocess.run(['add-apt-repository', '-y', 'ppa:deadsnakes/ppa'], check=True)
+        subprocess.run(['apt-get', 'update'], check=True)
+    subprocess.run(['apt-get', 'install', '-y', pythonPackage, venvPackage, f'{pythonPackage}-dev'], check=True)
 
 
 def installPythonWindowsHelper():
@@ -1011,34 +1015,26 @@ class InstallWizard(QtWidgets.QWizard):
     def downloadClient(self):
         if not isinstance(self.downloadURL, str) or self.downloadURL == "":
             raise ValueError('Cannot download software: Failed to locate the latest version of LinkScope.')
-        clientTempCompressedArchive = tempfile.mkstemp(suffix='.7z')
-        tempPath = Path(clientTempCompressedArchive[1])
+        with tempfile.TemporaryDirectory() as tempDir:
+            tempPath = Path(tempDir) / 'LinkScope.7z'
+            with tempPath.open('wb') as tempArchive:
+                with requests.get(self.downloadURL, stream=True) as fileStream:
+                    for chunk in fileStream.iter_content(chunk_size=5 * 1024 * 1024):
+                        tempArchive.write(chunk)
 
-        with os.fdopen(clientTempCompressedArchive[0], 'wb') as tempArchive:
-            with requests.get(self.downloadURL, stream=True) as fileStream:
-                for chunk in fileStream.iter_content(chunk_size=5 * 1024 * 1024):
-                    tempArchive.write(chunk)
-
-        with py7zr.SevenZipFile(tempPath, 'r') as archive:
-            archive.extractall(path=self.baseSoftwarePath.parent)
-
-        tempPath.unlink(missing_ok=True)
+            with py7zr.SevenZipFile(tempPath, 'r') as archive:
+                if self.currentOS == 'Linux':
+                    # Linux archives from before the runtime marker require Python 3.13.
+                    pythonVersion = '3.12' if 'LinkScope/python3.12-runtime' in archive.getnames() else '3.13'
+                    installPythonLinuxHelper(pythonVersion)
+                archive.extractall(path=self.baseSoftwarePath.parent)
 
     def install(self):
         # Assumes we have superuser privileges.
         # We do not install/configure anything on the virtual env, the first time boot will take longer, but
         #   it's safer to do it like this since we don't know how the user's system is configured.
 
-        if self.currentOS == 'Linux':
-            try:
-                if subprocess.run(["python3.13", "--version"],
-                                  stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE,
-                                  text=True).returncode != 0:
-                    raise ValueError()
-            except Exception:
-                installPythonLinuxHelper()
-        elif not subprocess.check_output(['where', 'python']):
+        if self.currentOS == 'Windows' and not subprocess.check_output(['where', 'python']):
             installPythonWindowsHelper()
 
         if not self.graphvizExists or self.currentOS == 'Linux':

@@ -1,50 +1,60 @@
 #!/bin/bash
 
-# Copy the Resources and Core directories, as well as Icon.ico, LinkScope.py, UpdaterUtil.py and requirements.txt
-#   to a new directory along with this file.
-# Then, run the script.
+set -euo pipefail
 
-PYTHON_VER=3.13
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
-python${PYTHON_VER} -m venv buildEnv
+build_interpreter=python3.12
+for tool in "$build_interpreter" patchelf; do
+    if ! command -v "$tool" >/dev/null; then
+        printf 'Build prerequisite missing: %s\n' "$tool" >&2
+        exit 1
+    fi
+done
 
-source buildEnv/bin/activate
+if [[ -e LinkScope || -L LinkScope ]]; then
+    printf 'Move the existing LinkScope output directory before rebuilding.\n' >&2
+    exit 1
+fi
 
-# orderedset package installed for compile time performance.
-python${PYTHON_VER} -m pip install --upgrade wheel pip nuitka ordered-set
+build_dir=$(mktemp -d "$PWD/.linkscope-build.XXXXXX")
+trap 'rm -rf -- "$build_dir"' EXIT
 
-python${PYTHON_VER} -m pip cache purge
+"$build_interpreter" -m venv "$build_dir/buildEnv"
+build_python="$build_dir/buildEnv/bin/python"
 
-python${PYTHON_VER} -m pip install --upgrade -r requirements.txt
+"$build_python" -m pip install --upgrade wheel pip 'nuitka[onefile]' ordered-set -r requirements.txt
+"$build_python" -m pip check
 
-python${PYTHON_VER} -m nuitka --follow-imports --standalone --noinclude-pytest-mode=nofollow \
---noinclude-setuptools-mode=nofollow --noinclude-custom-mode=setuptools:error --noinclude-IPython-mode=nofollow \
---noinclude-unittest-mode=nofollow --enable-plugin=pyside6 --assume-yes-for-downloads --remove-output \
---nofollow-import-to=tkinter \
---include-data-dir="Resources=Resources" --include-package=Core \
---include-data-dir="Core/Entities=Core/Entities" \
---warn-unusual-code --show-modules --include-data-files="Icon.ico=Icon.ico" \
---linux-icon="Icon.ico" \
---include-package-data=requests \
---include-package-data=folium --include-package-data=branca \
---include-package=dns \
---include-package-data=pycountry \
---include-package=jellyfish \
---include-package=ipwhois \
-LinkScope.py
+"$build_python" -m nuitka --mode=standalone --output-dir="$build_dir" --output-filename=LinkScope \
+    --noinclude-pytest-mode=nofollow \
+    --noinclude-setuptools-mode=nofollow --noinclude-custom-mode=setuptools:error --noinclude-IPython-mode=nofollow \
+    --noinclude-unittest-mode=nofollow --enable-plugin=pyside6 --assume-yes-for-downloads --remove-output \
+    --nofollow-import-to=tkinter \
+    --include-data-dir="Resources=Resources" --include-package=Core \
+    --include-data-dir="Core/Entities=Core/Entities" \
+    --warn-unusual-code --include-data-files="Icon.ico=Icon.ico" \
+    --playwright-include-browser=none \
+    --include-package-data=requests \
+    --include-package-data=folium --include-package-data=branca \
+    --include-package=dns \
+    --include-package-data=pycountry \
+    --include-package=jellyfish \
+    --include-package=ipwhois \
+    --include-package=openpyxl --include-package=odf --include-package=xlrd \
+    LinkScope.py
 
-python${PYTHON_VER} -m nuitka --onefile --noinclude-pytest-mode=nofollow \
---noinclude-setuptools-mode=nofollow --noinclude-custom-mode=setuptools:error --noinclude-IPython-mode=nofollow \
---noinclude-unittest-mode=nofollow --assume-yes-for-downloads --remove-output \
---nofollow-import-to=tkinter \
---warn-unusual-code \
-UpdaterUtil.py
+"$build_python" -m nuitka --mode=onefile --output-dir="$build_dir" --output-filename=UpdaterUtil \
+    --noinclude-pytest-mode=nofollow \
+    --noinclude-setuptools-mode=nofollow --noinclude-custom-mode=setuptools:error --noinclude-IPython-mode=nofollow \
+    --noinclude-unittest-mode=nofollow --assume-yes-for-downloads --remove-output \
+    --nofollow-import-to=tkinter \
+    --warn-unusual-code \
+    UpdaterUtil.py
 
-# We need the code, dll & etc files to be present.
-cp -r Core/Resolutions LinkScope.dist/Core
-mv UpdaterUtil.bin LinkScope.dist/UpdaterUtil
-
-mv LinkScope.dist/ LinkScope
-mv LinkScope/LinkScope.bin LinkScope/LinkScope
-
-deactivate
+# The client loads the resolution source files at runtime.
+cp -r Core/Resolutions "$build_dir/LinkScope.dist/Core/"
+mv -- "$build_dir/UpdaterUtil" "$build_dir/LinkScope.dist/UpdaterUtil"
+# The Linux installer uses this marker to select the Python packages.
+touch "$build_dir/LinkScope.dist/$build_interpreter-runtime"
+mv -T -- "$build_dir/LinkScope.dist" LinkScope

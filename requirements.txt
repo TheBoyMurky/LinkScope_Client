@@ -41,11 +41,9 @@ semver
 odfpy
 openpyxl
 xlrd # For old Excel formats
-# Speeds up parsing of webpages by bs4
+# Optional character encoding detector used by Beautiful Soup
 faust-cchardet
-bs4
-# Redundant, but doesn't hurt.
 beautifulsoup4
 
-# Need to run 'playwright install'.
+# Browser binaries are installed separately from the Python package.
 playwright
